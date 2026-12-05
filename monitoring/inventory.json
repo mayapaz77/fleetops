@@ -1,0 +1,14 @@
+[
+    {
+        "name": "server1",
+        "ip_address": "10.97.0.100",
+        "username": "ubuntu"
+
+    },
+    {
+        "name": "server2",
+        "ip_address": "10.97.0.207",
+        "username": "ubuntu"
+
+    }
+]
