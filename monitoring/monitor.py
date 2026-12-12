@@ -1,30 +1,25 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 # getting the list of servers
 try:
-    servers = subprocess.run(
-        ["multipass.exe", "list", "--format", "json"],
-        capture_output=True,
-        timeout=10,
-        text=True,
-        check=True
-    )
-    data = json.loads(servers.stdout)
+    # Get the exact folder where this script lives
+    script_folder = Path(__file__).resolve().parent
+    json_full_path = script_folder / "inventory.json"
+    with open(json_full_path, "r", encoding="utf-8") as json_file:
+        servers_list = json.load(json_file)
 
-except subprocess.TimeoutExpired as e:
-    print(f"Multipass timed out after {e.timeout} seconds.")
+except FileNotFoundError:
+    print("File not found. Please check the file path.")
     sys.exit(1)
 
-except subprocess.CalledProcessError as e:
-    print(f"Multipass failed with exit code {e.returncode}: {e.stderr}")
+except json.JSONDecodeError:
+    print("ERROR: Invalid JSON syntax in inventory file.")
     sys.exit(1)
 
-except (json.JSONDecodeError, AttributeError) as e:
-    print(f"Failed to process Multipass output: {e}")
-    sys.exit(1)
-
+#servers_final_list = []
 
 # def function for getting the usage level of all 3 components
 def get_alert_level(usage, warning, critical):
@@ -36,47 +31,41 @@ def get_alert_level(usage, warning, critical):
     else:
         return "CRITICAL"
 
+# setting an empty list for future servers data
 results = []
 
-try:
-    list_data = data["list"]
+for item in servers_list:
 
-except KeyError:
-    print("ERROR: Multipass returned an unexpected JSON structure")
-    sys.exit(1)
+    # setting an empty dictionary which will include each servers data
+    server_dict = {}
 
-for item in list_data:
-    data_dict = {}
-
-    # making sure state key exists
     try:
-        item_state = item["state"]
 
-    except KeyError:
-        item_state = "UNKNOWN"
+        # finding the vms state
+        res = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", f"{item['username']}@{item['ip_address']}", "uptime"],
+            capture_output=True,
+            timeout=5,
+            text=True
+        )
 
-    if item_state == "Running":
+        if res.returncode == 0:
+            server_state = "Running"
+        elif any(msg in res.stderr for msg in ("timed out", "No route to host", "Connection refused")):
+            server_state = "UNREACHABLE"
+        else:
+            server_state = "UNKNOWN"
 
-        # getting disk usage
-        try:
-            disk = subprocess.run(
-                ["multipass.exe", "exec", item["name"] , "--", "df", "-Ph", "/"],
-                capture_output=True,
-                timeout=5,
-                text=True,
-                check=True
-            )
-            disk_output = disk.stdout.splitlines()[1].split()
-            disk_usage_percent = float(disk_output[4].split("%")[0])
+    except subprocess.TimeoutExpired:
+        server_state = "UNREACHABLE"
 
-
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, IndexError, ValueError):
-            disk_usage_percent = "ERROR"
+    if server_state == "Running":
 
         # getting memory usage
         try:
             memory = subprocess.run(
-                ["multipass.exe", "exec", item["name"] , "--", "free", "-b"],
+                ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", f"{item['username']}@{item['ip_address']}",
+        "free", "-b"],
                 capture_output=True,
                 timeout=5,
                 text=True,
@@ -90,16 +79,35 @@ for item in list_data:
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, IndexError, ValueError, ZeroDivisionError):
             mem_usage_percent = "ERROR"
 
+        # getting disk usage
+        try:
+            disk = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                f"{item['username']}@{item['ip_address']}", "df", "-Ph", "/"],
+                capture_output=True,
+                timeout=5,
+                text=True,
+                check=True
+            )
+            disk_output = disk.stdout.splitlines()[1].split()
+            disk_usage_percent = float(disk_output[4].split("%")[0])
+
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, IndexError, ValueError):
+            disk_usage_percent = "ERROR"
+
         # getting cpu usage
         try:
             cpu = subprocess.run(
-                ["multipass.exe", "exec", item["name"] , "--", "sh", "-c", 'top -bn2 -d 1 | grep "Cpu(s)" | tail -1'],
+                ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "ConnectTimeout=2", f"{item['username']}@{item['ip_address']}",
+                'top -bn2 -d 1 | grep "Cpu(s)" | tail -1'],
                 capture_output=True,
                 timeout=5,
                 text=True,
                 check=True
             )
             cpu_output = cpu.stdout.split(",")
+
             # taking the list of items and creating a new list with items that have the string id
             cpu_idle = list(filter(lambda item: 'id' in item, cpu_output))[0]
             cpu_idle_num = float(cpu_idle.replace(" ", "").replace("id", ""))
@@ -108,31 +116,21 @@ for item in list_data:
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, IndexError, ValueError):
             cpu_usage_percent = "ERROR"
 
-        # getting ip address
-        try:
-            ip_addresses = item["ipv4"]
-            if ip_addresses:
-                ip_address = ip_addresses[0]
-            else:
-                ip_address = "N/A"
+        # creating for each server a dictionary of all monitoring results
+        server_dict["name"] = item["name"]
+        server_dict["state"] = server_state
+        server_dict["disk"] = disk_usage_percent
+        server_dict["memory"] = mem_usage_percent
+        server_dict["cpu"] = cpu_usage_percent
+        server_dict["ip"] = item["ip_address"]
 
-        except KeyError:
-            ip_address = "N/A"
+        # appending the servers data to a list of all servers
+        results.append(server_dict)
 
-        data_dict["name"] = item["name"]
-        data_dict["state"] = item_state
-        data_dict["disk"] = disk_usage_percent
-        data_dict["memory"] = mem_usage_percent
-        data_dict["cpu"] = cpu_usage_percent
-        data_dict["ip"] = ip_address
-
-        results.append(data_dict)
-
-    # the server is not running
     else:
-        data_dict["name"] = item["name"]
-        data_dict["state"] = item_state
-        results.append(data_dict)
+        server_dict["name"] = item["name"]
+        server_dict["state"] = server_state
+        results.append(server_dict)
 
 # printing the results
 for server_result in results:
