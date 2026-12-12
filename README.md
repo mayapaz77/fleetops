@@ -72,3 +72,69 @@ The script supports:
 - The script is designed for the current Windows, WSL2 and Multipass network configuration.
 - IP forwarding changes network isolation behavior and should only be enabled where required.
 - Configuration persistence after a system restart has not yet been verified.
+
+## Containerized Monitoring
+
+### Architecture
+
+The FleetOps monitoring application uses `monitor.py` to monitor the servers defined in `inventory.json` through SSH.
+
+The application collects CPU, memory, and disk usage metrics, evaluates alert thresholds, and reports server availability.
+
+The application runs inside a Docker container without depending on Multipass for monitoring.
+
+### Build Instructions
+
+Navigate to the `monitoring` directory and build the image:
+
+```bash
+docker build -t fleetops-monitor:1.2 .
+```
+
+The Dockerfile uses a Python slim base image, installs the OpenSSH client, and creates a dedicated non-root user named `fleetops` to follow the principle of least privilege.
+
+### Run Instructions
+
+From the `monitoring` directory, run:
+
+```bash
+docker run --rm \
+  -v ~/.ssh/id_ed25519:/home/fleetops/.ssh/id_ed25519:ro \
+  -v ~/.ssh/known_hosts:/home/fleetops/.ssh/known_hosts:ro \
+  -v ./inventory.json:/home/fleetops/inventory.json:ro \
+  fleetops-monitor:1.2
+```
+
+#### Runtime Options
+
+- `--rm`: Automatically removes the container after execution completes.
+- `-v`: Creates a bind mount between the host and the container.
+- `:ro`: Configures the bind mount as read-only.
+
+Three files are mounted at runtime:
+
+- **Private SSH key:** Enables authentication against the monitored servers.
+- **known_hosts:** Enables verification of known remote server identities.
+- **inventory.json:** Provides external server configuration that can be updated without rebuilding the image.
+
+The destination paths must match the home directory of the `fleetops` container user.
+
+### Security
+
+- The application runs as a non-root user.
+- Private SSH keys are never copied into the Docker image or committed to Git.
+- All runtime bind mounts are read-only.
+- Server configuration is separated from application code.
+- Remote server identities should be verified before adding them to `known_hosts`.
+
+### Known Limitations
+
+- The current private key mount relies on compatible file ownership and UID mapping between the host and the container.
+- Server IP addresses may change, requiring manual updates to `inventory.json`.
+- Network connectivity to the monitored servers must be configured before running the container.
+- SSH authentication and trusted host keys must be configured in advance.
+- The application performs a single monitoring cycle and exits. Periodic execution is not yet implemented.
+- Read-only mounts prevent file modification but do not prevent the application from reading sensitive file contents.
+- IP forwarding may reset after a restart or WSL network
+  interface recreation. Rerun configure-wsl-network.ps1
+  when required.
